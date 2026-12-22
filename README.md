@@ -1,96 +1,68 @@
 # gokot
 
-I wrote gokot after the third time entrypoint fix in Dockerfiles broke a release; it is one Python file.
+JWT expiry inspection tool: gokot decodes a token locally and tells you in plain words whether it is currently usable and for how long.
 
-gokot - entrypoint fix for Dockerfiles, in Python
+## The five minute hunt
 
+An API returns 401 and the token looks fine, because all tokens look like the same wall of characters. The reason is usually an expiry in the past, a not-before in the future or an audience meant for another service. All three are visible in the payload once decoded and the timestamps are turned into something readable.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about entrypoint fix
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/gomyx/gokot/releases) and [wiki](https://github.com/gomyx/gokot/wiki)
-
-## Motivation
-
-It is easy to assume this is solved. It is not: ADD auto-extracts local tar archives while COPY does not, while build arguments declared before FROM are only visible to FROM lines.
-
-## Running it
+## Usage
 
 ```sh
-python -m gokot sample.docker
+gokot "$ACCESS_TOKEN"
+pbpaste | gokot -
+gokot --aud billing-api --leeway 60 token.txt
 ```
 
-From code:
+Reading from standard input keeps the value out of shell history.
 
-```python
-from main import run
+## What is reported
 
-code = run(["--fail-fast", "sample.docker"])
-raise SystemExit(code)
-```
+- Status: valid, expired or not yet valid, with the duration either way.
+- Issued, not-before and expiry times in local and UTC.
+- Issuer, subject, audience and scopes.
+- The signing algorithm and key id from the header.
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+## Signature
 
-## What it catches
+Decoding proves nothing about authenticity. Pass `--key public.pem` or a JWKS file to verify the signature, and without one the output carries an unverified banner. The algorithm is taken from your key and not from the token header, which closes the old trick of switching to a symmetric method or to none.
 
-- Each RUN line creates a layer, so cleanup in a later line does not shrink the image.
-- A .dockerignore file controls what reaches the build context.
-- The latest tag is mutable and breaks reproducible builds.
+## Warnings
 
-## Getting it
+A token with no expiry, a lifetime longer than a day, sensitive looking data in the payload or an algorithm of none are each pointed out. The payload is only encoded, so anyone holding the token can read it.
 
-```sh
-pip install git+https://github.com/gomyx/gokot
-```
+## Clock skew
 
-Single file, standard library only. Works on Python 3.10 or newer.
+A token rejected as not yet valid moments after issue points to a clock that is behind on the receiving side. `--at` evaluates the token at a chosen instant, so you can ask what the server would have seen at the time in its log.
 
-## Flags
+## Refresh tokens
 
-| Option | Effect |
-|---|---|
-| `--format ndjson` | one JSON object per finding |
-| `--limit N` | inspect at most N instructions |
-| `-` | read from stdin |
+Opaque tokens are not JWTs, and the tool says so instead of printing decoding errors. Encrypted tokens with five segments show their header only.
 
-## Known gaps
+## Exit status
 
-Malformed instructions are flagged, not repaired.
+0 for a usable token, 1 for expired or premature, 2 for a bad signature and 3 for input that is not a token.
 
-## Helping out
+## No network
 
-Bug reports with a tiny reproducing instruction get fixed first.
+It never fetches keys on its own. Download the key set yourself, look at it and pass the file. A tool that follows a URL named inside an untrusted token is exactly how verification gets subverted, so there is no option to do it.
 
-## Notes on Dockerfiles
+## Installing
 
-ADD auto-extracts local tar archives while COPY does not. Build arguments declared before FROM are only visible to FROM lines. Each RUN line creates a layer, so cleanup in a later line does not shrink the image. A .dockerignore file controls what reaches the build context. The latest tag is mutable and breaks reproducible builds. Shell-form CMD runs under /bin/sh -c and does not receive signals directly.
+It is one script using the standard library for decoding, with an optional cryptography package for signature checks.
 
-## Sample output
+## Checking many at once
 
-```
-gokot [repair] instruction #1: ADD auto-extracts local tar archives while COPY does not
-gokot [pass] instruction #2: build arguments declared before FROM are only visible to FRO
-gokot [note] instruction #3: each RUN line creates a layer, so cleanup in a later line do
-gokot [pass] instruction #4: a .dockerignore file controls what reaches the build context
-gokot [pass] instruction #5: the latest tag is mutable and breaks reproducible builds
-gokot [repair] instruction #6: shell-form CMD runs under /bin/sh -c and does not receive si
-gokot [pass] instruction #7: ADD auto-extracts local tar archives while COPY does not
-gokot [repair] instruction #8: build arguments declared before FROM are only visible to FRO
-gokot [pass] instruction #9: each RUN line creates a layer, so cleanup in a later line do
-```
+A file with one token per line is processed as a batch, and each gets a single summary line with its subject, status and remaining time. This is handy when service accounts have been issued at different times and someone needs to know which to rotate first. Sorting is by expiry.
 
-## Tests
+## In scripts
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+`--min-remaining 300` turns the check into a guard that fails when less than five minutes are left, so a long deployment does not start with a credential that will die halfway. The message says how much time remains.
 
-## Choices made
+## Redacted output
 
-Findings go to stdout, diagnostics to stderr. Ambiguity is reported, never guessed. Output is ordered and reproducible.
+`--redact` hides claim values while keeping their names and the timing information, which makes the report safe to paste into a support thread. The token itself is never echoed back.
 
-## History
+## Time display
 
-- v0.1.0: initial tagged release.
+Durations are rounded to the two largest units, such as 3 hours 12 minutes, because more precision does not help anyone decide what to do.
